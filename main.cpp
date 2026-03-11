@@ -47,41 +47,44 @@ struct condvar_t {
 };
 
 volatile bool quit = false;
-
 volatile bool worker_thread_error = false;
+volatile bool worker_ready = false;
 
 void thread_worker(condvar_t& cv) {
-    if (pthread_mutex_lock(&cv.mutex) != 0) {
-        perror("Error locking mutex from worker thread");
-        worker_thread_error = true;
-        return;
-    }
-
     do {
+        if (pthread_mutex_lock(&cv.mutex) != 0) {
+            perror("Error locking mutex from worker thread");
+            worker_thread_error = true;
+            return;
+        }
+
+        worker_ready = true;
         if (pthread_cond_wait(&cv.cond, &cv.mutex) != 0) {
             println(cerr, "pthread_cond_wait returned an error although documents to never return an error");
             worker_thread_error = true;
             return;
         }
+        worker_ready = false;
+
+        if (pthread_mutex_unlock(&cv.mutex) != 0) {
+            perror("Error unlocking mutex from worker thread");
+            worker_thread_error = true;
+            return;
+        }
+
         if (quit) {
             break;
         }
 
         println("Worker thread working!");
-        sleep_for(999.999ms);
+        sleep_for(999ms);
     } while (true);
-
-    if (pthread_mutex_unlock(&cv.mutex)) {
-        perror("Error locking mutex from worker thread");
-        worker_thread_error = true;
-        return;
-    }
 }
 
 int main(int argc, char* argv[]) {
     condvar_t cv;
     if (pthread_cond_init(&cv.cond, NULL) != 0) {
-        perror("An error occurred initializing the conditiona variable");
+        perror("An error occurred initializing the condition variable");
         return EXIT_FAILURE;
     }
 
@@ -92,6 +95,9 @@ int main(int argc, char* argv[]) {
     });
 
     thread worker(thread_worker, ref(cv));
+    while (!worker_ready) {
+        sleep_for(0ms);
+    }
 
     bool printed_still_working = false;
     for (int i = 0; i < 10; ++i) {
@@ -99,10 +105,10 @@ int main(int argc, char* argv[]) {
             exit(EXIT_FAILURE);
         }
 
-        if (cv.locked() == condvar_t::locked_result::locked) {
+        if (!worker_ready) {
             if (!printed_still_working) {
                 printed_still_working = true;
-                println(cerr, "mutex is locked, that is, thread is still working...");
+                println(cerr, "thread is still working...");
                 sleep_for(1ms);
             }
             i--;
@@ -117,7 +123,10 @@ int main(int argc, char* argv[]) {
         sleep_for(1s);
     }
     quit = true;
-    while (cv.locked() == condvar_t::locked_result::locked);
+    while (!worker_ready) {
+        sleep_for(0ms);
+    }
+
     if (pthread_cond_signal(&cv.cond) != 0) {
         println(cerr, "pthread_cond_signal returned error although documented to never return an error.");
         exit(EXIT_FAILURE);
